@@ -1,5 +1,15 @@
 # toetag
 
+## 0.0.2
+
+### Patch Changes
+
+- Test change two.
+- Quick change 3.
+- Quick change 1.
+- Test change one.
+- Quick change 2.
+
 ## 0.0.1
 
 ### Patch Changes
