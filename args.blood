@@ -5,7 +5,7 @@ namespace toetag
 /// Versions and changelogs for Blood packages
 // A program can't read `package.blood`, so `.github/set-version.sh` changes the version here.
 @derive(cli.Command)
-@cli.Command(name: "toetag", version: "toetag 0.0.1", after_help: "Each branch adds a change file. A release uses all of them:\n\n  toetag add --bump patch --message \"Fix the crash on empty input.\"\n  toetag version\n  git add --all && git commit --message \"Release 0.0.2\"\n  toetag tag\n  git push --follow-tags\n\nThe answer goes to standard output. Hints and errors go to standard error, or with --json as {\"error\":{\"message\":\"...\"}} to standard output.\n\nExit codes:\n  0  It worked\n  1  It did not work, or status --since found no change file. The message says what to do\n  2  The command or its options are wrong")
+@cli.Command(name: "toetag", version: "toetag 0.0.2", after_help: "Each branch adds a change file. A release uses all of them:\n\n  toetag add --bump patch --message \"Fix the crash on empty input.\"\n  toetag version\n  git add --all && git commit --message \"Release 0.0.2\"\n  toetag tag\n  git push --follow-tags\n\nThe answer goes to standard output. Hints and errors go to standard error, or with --json as {\"error\":{\"message\":\"...\"}} to standard output.\n\nExit codes:\n  0  It worked\n  1  It did not work, or status --since found no change file. The message says what to do\n  2  The command or its options are wrong")
 pub struct Args {
     /// Print one line of JSON, for scripts and agents
     json: bool
