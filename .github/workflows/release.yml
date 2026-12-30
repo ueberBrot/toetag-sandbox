@@ -1,0 +1,40 @@
+name: Release
+
+on:
+  push:
+    branches: ["demo"]
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+# Without `queue`, GitHub cancels a waiting run when a newer one comes.
+concurrency:
+  group: release-${{ github.ref }}
+  queue: max
+
+jobs:
+  check:
+    name: Look for a change file
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ueberBrot/toetag-sandbox@2212c1313b5f9e22c368e0a0c301dad71882ad0e # v0.2.1
+        with: { program: bin/toetag }
+
+  release:
+    name: Release
+    if: github.ref == 'refs/heads/demo'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ueberBrot/toetag-sandbox@2212c1313b5f9e22c368e0a0c301dad71882ad0e # v0.2.1
+        with: { program: bin/toetag }
