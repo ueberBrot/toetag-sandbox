@@ -1,5 +1,11 @@
 # toetag
 
+## 0.1.0-rc.0
+
+### Minor Changes
+
+- Try a pre-release.
+
 ## 0.0.2
 
 ### Patch Changes
