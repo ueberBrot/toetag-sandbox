@@ -1,0 +1,98 @@
+/// Demo packages for the tests, and commands that run on them in memory.
+namespace toetag
+
+priv fn demo() -> Source {
+    Source {
+        manifest: "Package {\n    name: \"demo\"\n    version: \"0.0.1\"\n}\n",
+        readme: .Some("# demo\n\nblood pkg add github:me/demo@v0.0.1\n"),
+        changelog: .Some("# demo\n\n## 0.0.1\n\n### Patch Changes\n\n- The first release.\n"),
+    }
+}
+
+priv fn demo_files(changes: Vec<(str, str)>) -> Files { Files { packages: [demo()], changes: changes.clone() } }
+
+/// The package `name` in the folder `pkg/<name>`. Its `version` can be empty, and `deps` too.
+priv fn member(name: str, version: str, deps: str) -> Source {
+    let fields = if version.is_empty() { "" } else { ", version: \"$version\"" }
+    let list = std.text.join(["Dep { name: \"$dep\" }" for dep in deps.split_whitespace()], ", ")
+    Source { dir: "pkg/$name", manifest: "Package { name: \"$name\"$fields, deps: [$list] }" }
+}
+
+/// A change file with `bumps` such as `a: patch`, and the text `text`.
+priv fn change_file(bumps: str, text: str) -> str { "---\n${bumps.replace(", ", "\n")}\n---\n\n$text\n" }
+
+priv fn demo_workspace() -> Files {
+    Files {
+        workspace: true, packages: [member("a", "0.0.1", ""), member("b", "0.0.1", "a")], pre: .Some("{\"tag\":\"rc\"}"),
+        changes: [("x.md", change_file("a: patch", "Fix a."))],
+    }
+}
+
+priv fn three_packages() -> Files {
+    let files = Files { changes: [], ..demo_workspace() }
+    files.packages.append_move([member("core", "0.0.1", ""), member("tools", "", "")])
+    files
+}
+
+const PATCH: str = "---\n\"demo\": patch\n---\n\nFix a.\n"
+const MINOR: str = "---\n\"demo\": minor\n---\n\nAdd b.\n"
+const EMPTY: str = "---\n---\n"
+
+/// Writes `files` to `/repo`.
+priv fn write_demo(files: Files) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/repo/.git")?
+    std.sys.Fs.make_dir_all("/repo/.toetag")?
+    if files.workspace { std.sys.write_text("/repo/workspace.blood", "Workspace { members: [\"**\"] }")? }
+    for package in files.packages {
+        std.sys.Fs.make_dir_all(std.path.join("/repo", package.dir))?
+        std.sys.write_text("/repo/${file_of(package.dir, "package.blood")}", package.manifest)?
+        for (name, text) in [("README.md", package.readme.clone()), ("CHANGELOG.md", package.changelog.clone())] {
+            if text is .Some(content) { std.sys.write_text("/repo/${file_of(package.dir, name)}", content)? }
+        }
+    }
+    for (path, text) in [("README.md", files.readme.clone()), (SETTINGS, files.settings.clone()), (PRE, files.pre.clone())] {
+        if text is .Some(content) { std.sys.write_text("/repo/$path", content)? }
+    }
+    for (name, text) in files.changes { std.sys.write_text("/repo/.toetag/$name", text)? }
+}
+
+/// Every file in `/repo` with its content, sorted.
+priv fn snapshot() -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let all: Vec<(str, str)> = []
+    for dir in ["/repo", "/repo/.toetag", "/repo/pkg/a", "/repo/pkg/b"] {
+        if !std.sys.Fs.exists(dir)? { continue }
+        for entry in std.sys.Fs.list(dir)? {
+            let path = "$dir/${entry.name}"
+            if entry.kind == .File { all.push((path.clone(), std.sys.Fs.read_text(path)?)) }
+        }
+    }
+    all.sort()
+    all
+}
+
+priv fn command(command: Command) -> str needs { System } {
+    try { answer(command, "/repo")?; "ok" } catch {
+        std.sys.IoError { kind, path } => "io: ${std.sys.io(kind, path)}",
+        e => e.message,
+    }
+}
+
+/// What the command prints, or its error.
+priv fn said(command: Command) -> str needs { System } {
+    try { text_of(answer(command, "/repo")?, Look {}) } catch {
+        std.sys.IoError { kind, path } => "io: ${std.sys.io(kind, path)}",
+        e => e.message,
+    }
+}
+
+/// The packages and versions of a plan, one in each line.
+priv fn versions_text(plan: Plan) -> str { std.text.join([package_line(package, Look {}) for package in package_states(plan)], "\n") }
+
+priv fn plan_error(files: Files) -> str { try { plan(files)?; "no error" } catch { e => e.message } }
+
+/// A terminal with this size. Everything else is up to the test.
+priv layer FakeTty(cols: u16, rows: u16): std.sys.Tty {
+    fn winsize(_fd: std.os.Fd) -> std.sys.Winsize fails { std.sys.IoError } { std.sys.Winsize { rows, cols, x_pixels: 0, y_pixels: 0 } }
+    fn raw_mode(_fd: std.os.Fd) -> std.sys.TtyMode fails { std.sys.IoError } { std.sys.TtyMode { words: [0; 9] } }
+    fn restore(_fd: std.os.Fd, _mode: std.sys.TtyMode) fails { std.sys.IoError } {}
+}

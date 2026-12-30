@@ -1,0 +1,64 @@
+/// Runs Git.
+namespace toetag
+
+priv bundle Git = { std.sys.Env, std.sys.Process }
+
+/// Runs `git` in the folder `dir`.
+priv fn git(dir: str, args: Vec<str>) -> std.sys.Output needs { Git } fails { Error, std.sys.IoError } {
+    // A Git hook gets these, and they can name another repo than the one of `dir`.
+    let foreign = [name.clone() for name in ["GIT_DIR", "GIT_WORK_TREE"] if std.sys.Env.var_bytes(name).is_some()]
+    let words: Vec<str> = []
+    if !foreign.is_empty() {
+        words.push("env")
+        for name in foreign { words.append_cloned(["-u", name.clone()]) }
+    }
+    words.push("git")
+    words.append_cloned(args)
+    try { std.sys.Process.run_status(std.sys.Command { args: words.slice(1, words.len()), cwd: dir.clone(), ..std.sys.command(words[0]) })? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail Error { message: "git is not in PATH; install it first" },
+        _ => ?
+    }
+}
+
+/// The output of a `git` command that must work.
+priv fn git_text(dir: str, args: Vec<str>) -> str needs { Git } fails { Error, std.sys.IoError } {
+    let command = if args[0] == "-c" { args[2] } else { args[0] }
+    read_answer(git(dir, args)?, command)? ?? fail Error { message: "git $command failed; run git status to see if the repo is all right" }
+}
+
+/// The output of a `git` command that ends with code 1, or without a message, if it finds nothing.
+priv fn read_answer(out: std.sys.Output, command: str) -> Option<str> fails { Error } {
+    match out.status {
+        .Code(0) => .Some(out.stdout.clone()),
+        .Code(1) => .None,
+        _ => {
+            let lines = [line.trim() for line in out.stderr.lines() if !line.trim_view().is_empty()]
+            if lines.is_empty() { return .None }
+            fail Error { message: "git $command failed: ${std.text.join(lines, " ")}; correct that, then try again" }
+        },
+    }
+}
+
+/// The commit that `name` points to, or `.None` if there is no such name.
+priv fn commit_of(dir: str, name: str) -> Option<str> needs { Git } fails { Error, std.sys.IoError } {
+    let .Some(out) = read_answer(git(dir, ["rev-parse", "--verify", "--quiet", "$name^{commit}"])?, "rev-parse")? else { return .None }
+    .Some(out.trim())
+}
+
+/// The root folder of the Git repo.
+priv fn git_root(repo: Repo) -> str fails { Error } {
+    repo.git.clone() ?? fail Error { message: "this is not a Git repo; run git init" }
+}
+
+/// The path of `name` in the folder `dir` of the repo, as Git has it.
+priv fn git_path(repo: Repo, dir: str, name: str) -> str needs { Git } fails { Error, std.sys.IoError } {
+    let folder = std.path.join(repo.dir, dir)
+    let path = std.path.relative(git_root(repo)?, std.path.join(folder, name))
+    if path.is_ascii() { return path }
+    // macOS has two ways to write letters such as `ä`, and Git changes one into the other.
+    // With these options, Git does not look for a repo in the folder of the package.
+    let root = git_root(repo)?
+    let out = git(folder, ["--git-dir=$root/.git", "--work-tree=$root", "rev-parse", "--show-prefix"])?
+    let prefix = read_answer(out, "rev-parse")? ?? ""
+    "${prefix.strip_suffix("\n") ?? prefix}$name"
+}

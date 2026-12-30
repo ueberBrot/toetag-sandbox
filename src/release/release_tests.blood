@@ -1,0 +1,45 @@
+/// Plans of a release for one package.
+namespace toetag
+
+test "a release changes the version in all files" {
+    let plan = plan(demo_files([("a.md", PATCH), ("b.md", MINOR), ("c.md", EMPTY)]))?
+    assert plan.packages[0].next == .Some(semver.Version.new(0, 1, 0))
+    let edits: Vec<(str, str)> = []
+    for edit in plan.edits { edits.push((edit.path.clone(), edit.new.clone() ?? "deleted")) }
+    let want: Vec<(str, str)> = [
+        ("CHANGELOG.md", "# demo\n\n## 0.1.0\n\n### Minor Changes\n\n- Add b.\n\n### Patch Changes\n\n- Fix a.\n\n## 0.0.1\n\n### Patch Changes\n\n- The first release.\n"),
+        ("README.md", "# demo\n\nblood pkg add github:me/demo@v0.1.0\n"),
+        (".toetag/a.md", "deleted"), (".toetag/b.md", "deleted"), (".toetag/c.md", "deleted"),
+        ("package.blood", "Package {\n    name: \"demo\"\n    version: \"0.1.0\"\n}\n"),
+    ]
+    assert edits == want
+}
+
+test "a release needs only package.blood and a change" {
+    let plan = plan(Files { packages: [Source { manifest: "Package { name: \"x.y-z\", version: \"0.0.10\" }" }], changes: [("a.md", "---\nx.y-z: patch\n---\nFirst.")] })?
+    assert [edit.new.clone() for edit in plan.edits] == [
+        .Some("# x.y-z\n\n## 0.0.11\n\n### Patch Changes\n\n- First.\n"), .None, .Some("Package { name: \"x.y-z\", version: \"0.0.11\" }"),
+    ]
+}
+
+test "without a release only the empty changes go" {
+    assert plan(demo_files([]))?.edits.is_empty()
+    let plan = plan(demo_files([("c.md", EMPTY)]))?
+    assert plan.packages[0].next is .None
+    assert [edit.path.clone() for edit in plan.edits] == [".toetag/c.md"]
+}
+
+test "files that disagree fail also without a waiting change" {
+    for (broken, want) in [
+        (Files { packages: [Source { readme: .Some("github:me/demo@v0.0.2"), ..demo() }], ..demo_files([]) }, "README.md installs v0.0.2 in line 1, but the version is 0.0.1; make them equal"),
+        (Files { packages: [Source { manifest: "", ..demo() }], ..demo_files([]) }, "package.blood has no name and version; add name: \"my_package\" and version: \"0.0.0\""),
+    ] {
+        assert plan_error(broken) == want
+    }
+    assert plan_error(demo_files([])) == "no error"
+}
+
+test "a version that is too big says so" {
+    let files = Files { packages: [Source { manifest: "Package { name: \"demo\", version: \"0.0.${std.u64.MAX}\" }" }], changes: [("a.md", PATCH)] }
+    assert plan_error(files) == "the version 0.0.18446744073709551615 is too big to raise; set a smaller one in package.blood"
+}

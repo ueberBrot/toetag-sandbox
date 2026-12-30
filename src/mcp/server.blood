@@ -1,7 +1,7 @@
 /// `toetag mcp`: the commands as tools for agents.
 namespace toetag
 
-const INSTRUCTIONS: str = "Versions and changelogs for the Blood packages in this repo. When you finished a change that users can notice, call add. It writes a file in .toetag/ that belongs into the same commit. If the change needs no release, call add with empty. status shows what waits. Call version, tag, pre_enter and pre_exit only if the user wants a release: version changes files, and tag creates Git tags, but nothing here pushes."
+const INSTRUCTIONS: str = "Versions and changelogs for the Blood packages in this repo. When you finished a change that users can notice, call add. It writes a file in .toetag/ that belongs into the same commit. If the change needs no release, call add with empty. status shows what waits. Call version, tag, pre_enter and pre_exit only if the user wants a release: version changes files, and tag creates Git tags, but nothing here pushes. init sets up the GitHub action, if the user wants it. Tell them its steps and notes."
 
 /// Serves the tools until the client ends the input. They work only in the repo of the folder `start`.
 priv fn serve(start: str) needs { System, std.sys.Stdio } fails { Error, std.sys.IoError } {
@@ -36,7 +36,7 @@ priv fn call_tool(call: mcp.Tool.Call, start: str) -> mcp.Tool.Result needs { Sy
 /// `message` with the names of the tools instead of the commands.
 priv fn for_agents(message: str) -> str {
     let text = message.replace("toetag add --empty", "toetag add with empty")
-    for (command, tool) in [("add", "add"), ("version", "version"), ("tag", "tag"), ("pre enter", "pre_enter"), ("pre exit", "pre_exit")] {
+    for (command, tool) in [("add", "add"), ("version", "version"), ("tag", "tag"), ("pre enter", "pre_enter"), ("pre exit", "pre_exit"), ("init", "init")] {
         text = text.replace("run toetag $command", "call the $tool tool").replace("toetag $command", "the $tool tool")
     }
     text
@@ -59,6 +59,7 @@ priv fn command_of(call: mcp.Tool.Call) -> Command fails { Error } {
         "tag" => .Tag(arguments<TagArgs>(call)?),
         "notes" => .Notes(arguments<NotesArgs>(call)?),
         "pre_enter" => .Pre { command: .Enter(arguments<EnterArgs>(call)?) },
+        "init" => .Init(arguments<InitArgs>(call)?),
         _ => .Pre { command: .Exit },
     }
 }
@@ -85,6 +86,7 @@ priv fn tools() -> Vec<mcp.Tool> fails { mcp.Error } {
         tool("notes", "Show the changelog of a version", "Answers the text of a version from CHANGELOG.md.", move schema_of<NotesArgs>()?, reads),
         tool("pre_enter", "Start pre-releases", "From now on, version makes pre-releases such as 1.2.3-rc.0.", move schema_of<EnterArgs>()?, writes),
         tool("pre_exit", "End pre-releases", "The next version is a stable release with all changes of the pre-releases.", move mcp.Schema.empty_object(), writes),
+        tool("init", "Set up the GitHub action", "Writes the workflow .github/workflows/release.yml, and answers the steps that only the user can do. Reads the commit of the action from github.com. With dry_run, only answers what it would write.", move schema_of<InitArgs>()?, mcp.Tool.Annotations { open_world_hint: .Some(true), ..writes }),
     ]
 }
 

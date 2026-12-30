@@ -1,0 +1,162 @@
+/// The tools of `toetag mcp`.
+namespace toetag
+
+/// Sends `lines` to `toetag mcp` in `/repo`, and returns the answers.
+priv fn served(lines: Vec<str>) -> Vec<str> needs { System } fails { Error, std.sys.IoError, std.Malformed } {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("${std.text.join(lines, "\n")}\n")
+        serve("/repo")?
+        std.sys.Stdio.Capture.stdout_text()?.lines()
+    }
+}
+
+const HELLO: str = """
+    {"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}
+    {"jsonrpc":"2.0","method":"notifications/initialized"}
+    """
+
+priv fn call(id: u64, tool: str, arguments: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$arguments}}"
+}
+
+@derive(std.Json)
+priv struct Reply { id: Option<u64>, result: Option<ToolReply>, error: Option<ReplyError> }
+
+@derive(std.Json)
+priv struct ReplyError { message: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ToolReply { content: Vec<ReplyText> = [], is_error: Option<bool>, structured_content: Option<std.json.Value> }
+
+@derive(std.Json)
+priv struct ReplyText { text: str }
+
+test "an agent gets the same answers as the command line" {
+    let cases: Vec<(str, str, Command)> = [
+        ("status", "{}", .Status(StatusArgs {})),
+        ("add", "{\"packages\":[{\"name\":\"a\",\"bump\":\"minor\"},{\"name\":\"b\"}],\"bump\":\"patch\",\"message\":\"Add a cache.\"}",
+            .Add(AddArgs { packages: [Pick { name: "a", bump: .Some(.Minor) }, Pick { name: "b" }], bump: .Some(.Patch), message: .Some("Add a cache.") })),
+        ("add", "{\"empty\":true}", .Add(AddArgs { empty: true })),
+        ("status", "{}", .Status(StatusArgs {})),
+        ("status", "{\"since\":\"main\"}", .Status(StatusArgs { since: .Some("main") })),
+        ("pre_enter", "{\"name\":\"rc\"}", .Pre { command: .Enter(EnterArgs { name: "rc" }) }),
+        ("pre_enter", "{\"name\":\"1\"}", .Pre { command: .Enter(EnterArgs { name: "1" }) }),
+        ("version", "{\"dry_run\":true}", .Version(VersionArgs { dry_run: true })),
+        ("version", "{}", .Version(VersionArgs {})),
+        ("pre_exit", "{}", .Pre { command: .Exit }),
+        ("version", "{}", .Version(VersionArgs {})),
+        ("pre_exit", "{}", .Pre { command: .Exit }),
+        ("notes", "{}", .Notes(NotesArgs {})),
+        ("notes", "{\"of\":\"a\"}", .Notes(NotesArgs { of: .Some("a") })),
+        ("notes", "{\"of\":\"9.9.9\"}", .Notes(NotesArgs { of: .Some("9.9.9") })),
+        ("tag", "{}", .Tag(TagArgs {})),
+        ("tag", "{\"list\":true}", .Tag(TagArgs { list: true })),
+        ("tag", "{\"dry_run\":true}", .Tag(TagArgs { dry_run: true })),
+        ("init", "{\"dry_run\":true}", .Init(InitArgs { dry_run: true })),
+    ]
+    let want: Vec<str> = []
+    let files = provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Empty, FakeTty(60, 20) } {
+        write_demo(three_packages())?
+        for (_, _, command) in cases { want.push(json(command)?) }
+        snapshot()?
+    }
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Empty } {
+        write_demo(three_packages())?
+        let calls: Vec<str> = [HELLO]
+        for i in 0..cases.len() { calls.push(call(i + 1, cases[i].0, cases[i].1)) }
+        let answers = served(calls)?
+        assert answers.len() == cases.len() + 1
+        for i in 0..cases.len() {
+            let reply = std.json.decode<Reply>(answers[i + 1])?
+            assert reply.id == .Some(i + 1)
+            let .Some(result) = reply.result else { assert false; return }
+            let text = result.content[0].text
+            if result.is_error == .Some(true) { assert "1 ${json_of_error(text)}" == for_agents(want[i]) } else {
+                assert "0 $text" == want[i]
+                assert result.structured_content == .Some(std.json.decode<std.json.Value>(text)?)
+            }
+        }
+        assert snapshot()? == files
+    }
+}
+
+test "the tools of the server say what they change" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Empty } {
+        write_demo(demo_files([]))?
+        let answers = served([HELLO, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}"])?
+        assert answers[0].contains("\"serverInfo\":{\"name\":\"toetag\",\"version\":\"${cli.describe<Args>("toetag").version[7..]}\"}")
+        let list = std.json.decode<ListReply>(answers[1])?.result.tools
+        let hints = ["${tool.name} ${tool.annotations.read_only_hint} ${tool.annotations.destructive_hint ?? false}" for tool in list]
+        assert hints == ["add false false", "status true false", "version false true", "tag false false", "notes true false", "pre_enter false false", "pre_exit false false", "init false false"]
+        for tool in list { assert tool.description.len() > 20 }
+    }
+}
+
+@derive(std.Json)
+priv struct ListReply { result: ToolList }
+
+@derive(std.Json)
+priv struct ToolList { tools: Vec<ListedTool> }
+
+@derive(std.Json)
+priv struct ListedTool { name: str, description: str, annotations: Hints }
+
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Hints { read_only_hint: bool, destructive_hint: Option<bool> }
+
+test "the errors for agents name the tools and their arguments" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Empty } {
+        write_demo(Files { pre: .None, ..three_packages() })?
+        let cases: Vec<(str, str, str)> = [
+            ("add", "{}", """
+                packages and message are missing; for example, call the add tool with {"packages":[{"name":"a","bump":"patch"}],"message":"What changed."}; or the add tool with empty, if the change needs no release
+                """),
+            ("add", "{\"packages\":[{\"name\":\"a\"}],\"message\":\"x\"}", """
+                bump is missing; for example, call the add tool with {"packages":[{"name":"a","bump":"patch"}],"message":"What changed."}
+                """),
+            ("add", "{\"bump\":\"huge\"}", "the arguments are not valid: field `bump`: expected patch, minor, major, found Token.Str at 1:9 (byte 8); see the schema of the tool"),
+            ("add", "{\"packages\":[{\"name\":\"a\",\"bump\":1}]}", "the arguments are not valid: field `bump`: expected patch, minor, major, found Token.Number at 1:33 (byte 32); see the schema of the tool"),
+            ("version", "{\"nope\":1}", "the arguments are not valid: "),
+            ("notes", "{}", "there is no CHANGELOG.md; the version tool creates it"),
+            // An agent always gets the names of the files.
+            ("tag", "{\"list\":true,\"dry_run\":true}", "list and dry_run do not go together; use one of them"),
+            ("status", "{\"verbose\":true}", "the arguments are not valid: "),
+            ("pre_exit", "{}", "there are no pre-releases to end; the pre_enter tool starts them"),
+        ]
+        for (tool, arguments, want) in cases {
+            let .Some(result) = std.json.decode<Reply>(served([HELLO, call(1, tool, arguments)])?[1])?.result else { assert false; return }
+            assert result.is_error == .Some(true)
+            if want.ends_with(": ") { assert result.content[0].text.starts_with(want) } else { assert result.content[0].text == want }
+        }
+    }
+    assert for_agents("run toetag version and commit, then toetag tag") == "call the version tool and commit, then the tag tool"
+    assert for_agents("run toetag add, or toetag add --empty if they need no release") == "call the add tool, or the add tool with empty if they need no release"
+    assert for_agents("choose a name for toetag pre enter; toetag reads files up to 16 MiB") == "choose a name for the pre_enter tool; toetag reads files up to 16 MiB"
+}
+
+test "wrong calls get an error, and the server goes on" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Empty } {
+        write_demo(demo_files([]))?
+        let before = snapshot()?
+        let answers = served([
+            HELLO, call(1, "nope", "{}"), call(2, "add", "{\"bump\":\"huge\"}"), call(3, "add", "{\"nope\":1}"), call(4, "pre_enter", "{}"), call(5, "upgrade", "{}"),
+            call(6, "add", "{\"empty\":true,\"bump\":\"patch\"}"), "not JSON", call(7, "status", "{}"),
+        ])?
+        for answer in answers.slice(1, answers.len() - 1) { assert answer.contains("\"error\"") || answer.contains("\"isError\":true") }
+        assert answers[answers.len() - 1].contains("\\\"next\\\":null")
+        assert snapshot()? == before
+        // An error of the system has the same advice as on the command line.
+        let answers = provide { FailAt(0, std.u64.MAX) } { served([HELLO, call(1, "add", "{\"empty\":true}")])? }
+        assert answers[1].contains("Permission denied; change the permissions, then run the command again")
+    }
+}
+
+test "the server is for agents" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Empty, FakeTty(60, 20) } {
+        write_demo(demo_files([]))?
+        let seen = seen_in(Args { json: false, command: .Mcp }, true)?
+        assert seen.code == 1 && seen.out == "" && seen.err.contains("claude mcp add toetag -- toetag mcp")
+    }
+}

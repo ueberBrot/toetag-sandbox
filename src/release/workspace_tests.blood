@@ -1,16 +1,6 @@
 /// Releases of several packages, and pre-releases.
 namespace toetag
 
-/// The package `name` in the folder `pkg/<name>`. Its `version` can be empty, and `deps` too.
-priv fn member(name: str, version: str, deps: str) -> Source {
-    let fields = if version.is_empty() { "" } else { ", version: \"$version\"" }
-    let list = std.text.join(["Dep { name: \"$dep\" }" for dep in deps.split_whitespace()], ", ")
-    Source { dir: "pkg/$name", manifest: "Package { name: \"$name\"$fields, deps: [$list] }" }
-}
-
-/// A change file with `bumps` such as `a: patch`, and the text `text`.
-priv fn change_file(bumps: str, text: str) -> str { "---\n${bumps.replace(", ", "\n")}\n---\n\n$text\n" }
-
 priv fn versions(files: Files) -> str {
     try { versions_text(plan(files)?).replace(", no change waits for a release", "") } catch { e => e.message }
 }

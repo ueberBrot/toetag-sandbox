@@ -1,0 +1,25 @@
+/// The parts of `toetag init` that need no Git repo.
+namespace toetag
+
+test "the README has the workflow that init writes" {
+    provide { std.sys.Host } {
+        let readme = std.sys.Fs.read_text("README.md")?
+        assert readme.contains("```yaml\n${workflow_text("main", "<version>", "<commit>")}```\n")
+    }
+}
+
+test "the repo on GitHub comes from the address of the remote" {
+    for url in [
+        "https://github.com/me/demo", "https://github.com/me/demo.git", "https://github.com/me/demo/", "git@github.com:me/demo.git", "ssh://git@github.com/me/demo.git",
+        "https://me:password@github.com/me/demo", "http://GitHub.com/me/demo", "github.com:me/demo", "org-1@github.com:me/demo.git",
+    ] { assert repo_of(url) == .Some("me/demo") }
+    for url in [
+        "", "https://gitlab.com/me/demo", "https://github.com.example/me/demo", "https://example.com/github.com/me/demo", "git@github.com-work:me/demo.git", "/srv/github.com/me/demo",
+        "https://github.com/me", "https://github.com/me/demo/x", "https://github.com/me/$(x)", "https://github.com//demo",
+    ] { assert repo_of(url) is .None }
+}
+
+test "a workflow uses the action if one of its steps does" {
+    for line in ["- uses: ueberBrot/toetag@v1", "      uses: ueberbrot/toetag@0123 # v1", "  - uses: \"ueberBrot/toetag@v1\""] { assert uses_action(line) }
+    for line in ["# - uses: ueberBrot/toetag@v1", "- uses: ueberBrot/toetag-other@v1", "- run: uses: ueberBrot/toetag@v1", "- uses: ./"] { assert !uses_action(line) }
+}

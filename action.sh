@@ -19,8 +19,26 @@ die() {
 
 output() { printf '%s=%s\n' "$1" "$2" >>"$GITHUB_OUTPUT"; }
 
+# Like `github`, but an error says what to change if the job must not do this. `$1` is the permission.
+github_with() {
+	local permission=$1
+	shift
+	if github "$@" 2>"$temp/error"; then return; fi
+	say "$(cat "$temp/error")" >&2
+	case $(cat "$temp/error") in
+	*'not permitted to create or approve pull requests'*)
+		die "this repo does not let GitHub Actions create pull requests; at https://github.com/$GITHUB_REPOSITORY/settings/actions, select \"Allow GitHub Actions to create and approve pull requests\", then run this workflow again"
+		;;
+	*'Resource not accessible by '*)
+		die "the token does not have the permission \"$permission: write\"; add it below \"permissions\" of this job in the workflow, or to your own token if the input \"token\" has one"
+		;;
+	esac
+	return 1
+}
+
 install_toetag() {
 	if [ -n "$INPUT_PROGRAM" ]; then
+		[ -x "$INPUT_PROGRAM" ] || die "there is no program $INPUT_PROGRAM"
 		program=$(cd "$(dirname "$INPUT_PROGRAM")" && pwd)/$(basename "$INPUT_PROGRAM")
 		return
 	fi
@@ -34,19 +52,19 @@ install_toetag() {
 # A text for GitHub, which takes only 65,536 characters in a pull request and 125,000 in a release.
 write_notes() {
 	local tag=$1 limit=$2 file=$3
-	(cd "$next" && "$program" notes "$tag") >"$file"
+	"$program" notes "$tag" >"$file"
 	if [ "$(wc -c <"$file")" -gt "$limit" ]; then
 		printf 'The text is too long for this page. See CHANGELOG.md at %s.\n' "$tag" >"$file"
 	fi
 }
 
-# Creates one signed commit on `branch` with all changes in `$next`, on top of the current commit.
+# Creates one signed commit on `branch` with all changes in the checkout, on top of the current commit.
 commit_changes() {
 	local branch=$1 title=$2
 	local mode status path tree commit old answer
-	git -C "$next" add --all
-	tree=$(git -C "$next" write-tree)
-	old=$(github api "$repo/git/matching-refs/heads/$branch" --jq ".[] | select(.ref == \"refs/heads/$branch\") | .object.sha")
+	git add --all
+	tree=$(git write-tree)
+	old=$(github_with contents api "$repo/git/matching-refs/heads/$branch" --jq ".[] | select(.ref == \"refs/heads/$branch\") | .object.sha")
 	if [ -n "$old" ] && [ "$(github api "$repo/git/commits/$old" --jq '.tree.sha + " " + (.parents | map(.sha) | join(" "))')" = "$tree $head" ]; then
 		say "the branch $branch is up to date"
 		return
@@ -57,17 +75,18 @@ commit_changes() {
 			jq -n --arg path "$path" '{$path, mode: "100644", type: "blob", sha: null}'
 		else
 			# As Git has it, because a setting such as `eol=crlf` changes the file on the disk.
-			git -C "$next" cat-file blob ":$path" >"$temp/blob"
+			git cat-file blob ":$path" >"$temp/blob"
 			jq -n --arg path "$path" --arg mode "$mode" --rawfile content "$temp/blob" '{$path, $mode, type: "blob", $content}'
 		fi
-	done < <(git -C "$next" diff --cached --raw --no-renames --no-abbrev -z HEAD) |
+	done < <(git diff --cached --raw --no-renames --no-abbrev -z HEAD) |
 		jq -s --arg base "$(git rev-parse "$head^{tree}")" '{base_tree: $base, tree: .}' >"$temp/tree.json"
 
 	# The API takes only text files, so make sure that nothing changed on the way.
-	[ "$(github api "$repo/git/trees" --input "$temp/tree.json" --jq .sha)" = "$tree" ] ||
+	answer=$(github_with contents api "$repo/git/trees" --input "$temp/tree.json" --jq .sha)
+	[ "$answer" = "$tree" ] ||
 		die 'GitHub got other files than toetag wrote; the version script can only change text files'
 	# Without an author, GitHub signs the commit for the owner of the token.
-	commit=$(github api "$repo/git/commits" -f "message=$title" -f "tree=$tree" -f "parents[]=$head" --jq .sha)
+	commit=$(github_with contents api "$repo/git/commits" -f "message=$title" -f "tree=$tree" -f "parents[]=$head" --jq .sha)
 	# In one step, because GitHub closes a pull request without a commit.
 	if [ -n "$old" ]; then
 		if answer=$(github api -X PATCH "$repo/git/refs/heads/$branch" -f "sha=$commit" -F force=true --silent 2>&1); then return; fi
@@ -78,13 +97,13 @@ commit_changes() {
 		say "GitHub refused to update the branch $branch, so a new one with a new pull request takes its place"
 		close_pull_request
 	fi
-	github api "$repo/git/refs" -f "ref=refs/heads/$branch" -f "sha=$commit" --silent
+	github_with contents api "$repo/git/refs" -f "ref=refs/heads/$branch" -f "sha=$commit" --silent
 }
 
 # The number of the open pull request, or nothing. With the owner in `head`, one from a fork can't
 # take its place.
 find_pull_request() {
-	github api -X GET "$repo/pulls" -f state=open -f "base=$GITHUB_REF_NAME" -f "head=${GITHUB_REPOSITORY%%/*}:$branch" --jq '.[0].number // empty'
+	github_with pull-requests api -X GET "$repo/pulls" -f state=open -f "base=$GITHUB_REF_NAME" -f "head=${GITHUB_REPOSITORY%%/*}:$branch" --jq '.[0].number // empty'
 }
 
 open_pull_request() {
@@ -106,11 +125,10 @@ open_pull_request() {
 
 	number=$(find_pull_request)
 	if [ -n "$number" ]; then
-		github api -X PATCH "$repo/pulls/$number" -f "title=$title" -F "body=@$body" --silent
+		github_with pull-requests api -X PATCH "$repo/pulls/$number" -f "title=$title" -F "body=@$body" --silent
 		say "updated the pull request $number: $title"
 	else
-		number=$(github api "$repo/pulls" -f "title=$title" -f "head=$branch" -f "base=$GITHUB_REF_NAME" -F "body=@$body" --jq .number) ||
-			die 'GitHub did not create the pull request; in Settings > Actions > General, allow GitHub Actions to create and approve pull requests'
+		number=$(github_with pull-requests api "$repo/pulls" -f "title=$title" -f "head=$branch" -f "base=$GITHUB_REF_NAME" -F "body=@$body" --jq .number)
 		say "opened the pull request $number: $title"
 	fi
 }
@@ -120,7 +138,7 @@ close_pull_request() {
 	local number
 	number=$(find_pull_request) || return 1
 	[ -n "$number" ] || return 0
-	github api -X PATCH "$repo/pulls/$number" -f state=closed --silent || return 1
+	github_with pull-requests api -X PATCH "$repo/pulls/$number" -f state=closed --silent || return 1
 	say "closed the pull request $number"
 }
 
@@ -156,18 +174,24 @@ create_release() {
 	done
 	write_notes "$tag" 120000 "$temp/notes.md"
 	# With files, `gh` makes a draft, uploads them, and then makes the release public.
-	github release create "$tag" --title "$tag" --notes-file "$temp/notes.md" "${options[@]}" ${files[@]+"${files[@]}"} ||
+	if github release create "$tag" --title "$tag" --notes-file "$temp/notes.md" "${options[@]}" ${files[@]+"${files[@]}"}; then
+		say "created the release $tag"
+	elif is_newest; then
+		die "GitHub did not create the release $tag; the lines above say why. The job needs the permission \"contents: write\". If it has that, run this workflow again"
+	else
 		die "GitHub did not create the release $tag. If files in .github/workflows changed on the default branch since this commit, GitHub refuses it here, but the run for the newest commit can create it. If changes wait there already, create the release by hand for $head, with its text and files. In all other cases, run this one again"
-	say "created the release $tag"
+	fi
 }
 
 find_files() {
-	local line path
+	local line path places
 	files=()
 	: >"$temp/files"
 	while IFS= read -r line; do
 		[ -n "$line" ] || continue
-		compgen -G "$line" >>"$temp/files" || die "there is no file $line for the release"
+		# The repo has files too, if the job has no checkout of its own.
+		if [[ $line == /* ]]; then places=("$line"); else places=("$GITHUB_WORKSPACE/$line" "$checkout/$line"); fi
+		compgen -G "${places[0]}" >>"$temp/files" || compgen -G "${places[${#places[@]} - 1]}" >>"$temp/files" || die "there is no file $line for the release"
 	done <<<"$1"
 	# Two patterns can find the same file.
 	while IFS= read -r path; do
@@ -178,23 +202,23 @@ find_files() {
 }
 
 check_pull_request() {
-	(cd "$GITHUB_WORKSPACE" && "$program" status --since "origin/$GITHUB_BASE_REF")
+	if [ "${PULL_REQUEST_AUTHOR:-}" = 'dependabot[bot]' ]; then
+		say 'a pull request of Dependabot needs no change file'
+		return
+	fi
+	"$program" status --since "origin/$GITHUB_BASE_REF"
 }
 
 release() {
 	[ "$GITHUB_REF_TYPE" = branch ] || die 'run this action for a branch, not for a tag'
 	[[ $GITHUB_REF_NAME =~ ^[A-Za-z0-9._/-]+$ ]] || die "the branch name $GITHUB_REF_NAME has characters that this action does not support"
 	head=$(git rev-parse HEAD)
-	# In a copy, so that later steps find the files as they were.
-	next=$temp/next
 	branch=toetag/release-$GITHUB_REF_NAME
-	# Without the files of Git LFS, because Git has no password here.
-	GIT_LFS_SKIP_SMUDGE=1 git worktree add --quiet --detach "$next" HEAD
 
 	local before after tag at
-	before=$(cd "$next" && "$program" tag --list 2>/dev/null) || before=
-	(cd "$next" && "$program" version)
-	after=$(cd "$next" && "$program" tag --list)
+	before=$("$program" tag --list 2>/dev/null) || before=
+	"$program" version
+	after=$("$program" tag --list)
 	if [ "$before" != "$after" ]; then
 		for tag in $before; do
 			git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null ||
@@ -205,7 +229,7 @@ release() {
 			output next nothing
 			return
 		fi
-		if [ -n "$INPUT_VERSION_SCRIPT" ]; then (cd "$next" && bash -euo pipefail -c "$INPUT_VERSION_SCRIPT"); fi
+		if [ -n "$INPUT_VERSION_SCRIPT" ]; then bash -euo pipefail -c "$INPUT_VERSION_SCRIPT"; fi
 		tags=$(new_words "$after" "$before")
 		open_pull_request
 		output next version
@@ -217,7 +241,7 @@ release() {
 	for tag in $after; do
 		has_release "$tag" && continue
 		at=$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}" || true)
-		[ -z "$at" ] || [ "$at" = "$head" ] || die "the tag $tag is on another commit and has no GitHub release; create it with: gh release create $tag --verify-tag"
+		[ -z "$at" ] || [ "$at" = "$head" ] || die "the tag $tag is on another commit and has no GitHub release; create it with: gh release create $tag --verify-tag --notes \"\$(toetag notes $tag)\""
 		tags="$tags $tag"
 	done
 	tags=${tags# }
@@ -250,16 +274,21 @@ new_words() {
 }
 
 clean_up() {
-	git worktree remove --force "$temp/next" 2>/dev/null || true
-	rm -rf "$temp"
+	cd /
+	rm -rf "$temp" "$checkout"
 }
 
+checkout=$GITHUB_WORKSPACE/.toetag-checkout
+temp=$(mktemp -d "$RUNNER_TEMP/toetag-XXXXXX")
+trap clean_up EXIT
 # Without this, `gh` could send the token of another server to github.com.
 [ "${GITHUB_SERVER_URL:-https://github.com}" = https://github.com ] || die 'this action works only on github.com'
 cd "$GITHUB_WORKSPACE"
-temp=$(mktemp -d "$RUNNER_TEMP/toetag-XXXXXX")
-trap clean_up EXIT
 install_toetag
+[ "$CHECKOUT_RESULT" = success ] && [ -e "$checkout/.git" ] ||
+	die 'the checkout failed, and the lines above say why; it needs Git 2.18 or later, and in a private repo the permission "contents: read"'
+cd "$checkout"
+[ -e package.blood ] || [ -e workspace.blood ] || die 'there is no package.blood or workspace.blood in the root folder of the repo; the action works only for a package or a workspace there'
 
 case $GITHUB_EVENT_NAME in
 pull_request) check_pull_request ;;

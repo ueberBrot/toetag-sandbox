@@ -3,13 +3,6 @@ namespace toetag
 const UP: str = "\u{1b}[A"
 const DOWN: str = "\u{1b}[B"
 
-/// A terminal with this size. Everything else is up to the test.
-priv layer FakeTty(cols: u16, rows: u16): std.sys.Tty {
-    fn winsize(_fd: std.os.Fd) -> std.sys.Winsize fails { std.sys.IoError } { std.sys.Winsize { rows, cols, x_pixels: 0, y_pixels: 0 } }
-    fn raw_mode(_fd: std.os.Fd) -> std.sys.TtyMode fails { std.sys.IoError } { std.sys.TtyMode { words: [0; 9] } }
-    fn restore(_fd: std.os.Fd, _mode: std.sys.TtyMode) fails { std.sys.IoError } {}
-}
-
 /// Runs `toetag add` in a terminal, with these keys. Returns the error, or the only new file.
 priv fn typed(files: Files, given: AddArgs, keys: str) -> str fails { std.sys.IoError, std.Malformed } {
     provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, FakeTty(60, 20) } {
@@ -31,12 +24,6 @@ priv fn typed(files: Files, given: AddArgs, keys: str) -> str fails { std.sys.Io
         assert std.sys.Stdio.Capture.stdin_left() == 0
         std.sys.Fs.read_text(path)?
     }
-}
-
-priv fn three_packages() -> Files {
-    let files = Files { changes: [], ..demo_workspace() }
-    files.packages.append_move([member("core", "0.0.1", ""), member("tools", "", "")])
-    files
 }
 
 test "add asks for the packages, their bumps and the text" {

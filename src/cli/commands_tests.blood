@@ -1,0 +1,197 @@
+/// The commands, on packages in memory.
+namespace toetag
+
+test "add writes a file that a release can read" {
+    verify.property(seed: 8, trials: 300) { mut t =>
+        let text = draw_text(mut t)
+        let want = clean(text)
+        provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Empty } {
+            try {
+                write_demo(demo_files([]))?
+                let result = command(.Add(AddArgs { bump: .Some(.Minor), message: .Some(text) }))
+                let changes = plan(read_files(find_repo("/repo")?)?)?.changes
+                if want.is_empty() { result == "the text is empty; say what changed, for the people who use demo" && changes.is_empty() }
+                else { result == "ok" && changes.len() == 1 && changes[0].text == want && changes[0].bumps == [("demo", Bump.Minor)] }
+            } catch { Error { .. } | std.sys.IoError { .. } => false }
+        }
+    }
+}
+
+test "add takes an unused name" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Empty } {
+        write_demo(demo_files([]))?
+        // In memory, the random number is always 0.
+        for _ in 0..70 { assert command(.Add(AddArgs { empty: true })) == "ok" }
+        assert std.sys.Fs.list("/repo/.toetag")?.len() == 70
+        assert std.sys.Fs.read_text("/repo/.toetag/amber-acorn-arrives.md")? == EMPTY
+        assert std.sys.Fs.read_text("/repo/.toetag/amber-anchor-arrives.md")? == EMPTY
+    }
+}
+
+test "add names the options that are missing" {
+    let example = "for example, run toetag add --bump patch --message \"What changed.\""
+    let or_empty = "; or toetag add --empty, if the change needs no release"
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Empty } {
+        write_demo(demo_files([]))?
+        assert command(.Add(AddArgs {})) == "--bump and --message are missing; $example$or_empty"
+        assert command(.Add(AddArgs { message: .Some("x") })) == "--bump is missing; $example"
+        assert command(.Add(AddArgs { bump: .Some(.Patch) })) == "--message is missing; $example$or_empty"
+        assert std.sys.Fs.list("/repo/.toetag")?.is_empty()
+    }
+}
+
+test "a package can have its own bump on the command line" {
+    let good: Vec<(str, Pick)> = [("core", Pick { name: "core" }), ("core:minor", Pick { name: "core", bump: .Some(.Minor) }), ("a-b:major", Pick { name: "a-b", bump: .Some(.Major) })]
+    for (text, want) in good { assert Pick.read([text.clone()])? == want }
+    for text in ["core:", "core:huge", "core:minor:patch", ":"] { assert (try Pick.read([text.clone()])).is_err() }
+    let packages = three_packages()
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Empty } {
+        write_demo(packages)?
+        let before = snapshot()?
+        let cases: Vec<(Vec<Pick>, str)> = [
+            ([Pick { name: "" }], "there is no package \"\"; use one of a, b, core"),
+            ([Pick { name: "tools" }], "the package tools has no version, so it gets no release; use one of a, b, core"),
+            ([Pick { name: "a" }, Pick { name: "a", bump: .Some(.Minor) }], "the package a is there twice; name it once"),
+        ]
+        for (packages, want) in cases { assert command(.Add(AddArgs { packages: packages.clone(), bump: .Some(.Patch), message: .Some("x") })) == want }
+        // The command line refuses this earlier, but an agent can send it.
+        for args in [AddArgs { empty: true, bump: .Some(.Patch) }, AddArgs { empty: true, packages: [Pick { name: "a" }] }] {
+            assert command(.Add(args.clone())) == "an empty change is for no package and has no bump; leave them out, or leave out empty"
+        }
+        assert snapshot()? == before
+        assert command(.Add(AddArgs { packages: [Pick { name: "core", bump: .Some(.Major) }, Pick { name: "a" }], bump: .Some(.Patch), message: .Some("x") })) == "ok"
+        assert std.sys.Fs.read_text("/repo/.toetag/amber-acorn-arrives.md")? == "---\n\"core\": major\n\"a\": patch\n---\n\nx\n"
+    }
+}
+
+test "add in a workspace needs to know the package" {
+    let known = "use one of a, b"
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Empty } {
+        let files = demo_workspace()
+        files.packages.push(member("tools", "", ""))
+        write_demo(Files { changes: [], ..files })?
+        for (names, want) in [
+            ("", "--package is missing; for example, run toetag add --package a:patch --message \"What changed.\""), ("x", "there is no package \"x\"; $known"),
+            ("a tools", "the package tools has no version, so it gets no release; $known"), ("b a b", "the package b is there twice; name it once"), ("b a:major", "ok"),
+        ] {
+            let packages: Vec<Pick> = []
+            for name in names.split_whitespace() { packages.push(cli.Value.read([name.clone()])?) }
+            assert command(.Add(AddArgs { packages, bump: .Some(.Patch), message: .Some("x") })) == want
+        }
+        // In the folder of a package, that package is meant.
+        std.sys.Fs.make_dir_all("/repo/pkg/a/src")?
+        let _ = answer(.Add(AddArgs { bump: .Some(.Minor), message: .Some("y") }), "/repo/pkg/a/src")?
+        let bumps = [change.bumps.clone() for change in plan(read_files(find_repo("/repo")?)?)?.changes]
+        assert bumps == [[("b", Bump.Patch), ("a", Bump.Major)], [("a", Bump.Minor)]]
+    }
+}
+
+test "status and version say what waits" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Empty } {
+        write_demo(demo_files([("a.md", "---\ndemo: patch\n---\nFix \u{1b}[31ma.\nMore."), ("b\n.md", EMPTY)]))?
+        assert said(.Status(StatusArgs {})) == "demo 0.0.1 -> 0.0.2\n  patch  Fix \\x1b[31ma.\n  empty  needs no release"
+        assert said(.Status(StatusArgs { verbose: true })) == "demo 0.0.1 -> 0.0.2\n  patch  a.md    Fix \\x1b[31ma.\n  empty  b\\n.md  needs no release"
+        let before = snapshot()?
+        assert said(.Version(VersionArgs { dry_run: true }))
+            == "demo 0.0.1 -> 0.0.2\n  would change CHANGELOG.md\n  would change README.md\n  would delete .toetag/a.md\n  would delete .toetag/b\\n.md\n  would change package.blood"
+        assert snapshot()? == before
+        assert said(.Version(VersionArgs {}))
+            == "demo 0.0.1 -> 0.0.2\n  changed CHANGELOG.md\n  changed README.md\n  deleted .toetag/a.md\n  deleted .toetag/b\\n.md\n  changed package.blood"
+        for command in [Command.Version(VersionArgs {}), .Status(StatusArgs {})] { assert said(command) == "demo 0.0.2, no change waits for a release" }
+    }
+}
+
+test "notes prints one section" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Empty } {
+        write_demo(demo_files([]))?
+        for version in [Option<str>.None, .Some("0.0.1"), .Some("v0.0.1")] {
+            assert said(.Notes(NotesArgs { of: version.clone() })) == "### Patch Changes\n\n- The first release."
+        }
+        assert command(.Notes(NotesArgs { of: .Some("0.0.2") })) == "CHANGELOG.md has no section for \"0.0.2\"; use a version that it has, such as 0.0.1"
+        std.sys.Fs.remove("/repo/CHANGELOG.md")?
+        assert command(.Notes(NotesArgs {})) == "there is no CHANGELOG.md; toetag version creates it"
+    }
+}
+
+test "notes in a workspace name the packages" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Empty } {
+        let files = Files { pre: .None, ..demo_workspace() }
+        files.packages.push(member("c", "0.0.1", ""))
+        write_demo(files)?
+        assert command(.Notes(NotesArgs {})) == "there is no CHANGELOG.md; toetag version creates it"
+        assert command(.Version(VersionArgs {})) == "ok"
+        let a = "### Patch Changes\n\n- Fix a."
+        let b = "### Patch Changes\n\n- Updated dependencies: `a` 0.0.2"
+        for (of, want) in [
+            ("", "## a 0.0.2\n\n$a\n\n## b 0.0.2\n\n$b"), ("v0.0.2", "## a 0.0.2\n\n$a\n\n## b 0.0.2\n\n$b"), ("a", a), ("b-v0.0.2", b), ("c", NO_CHANGES),
+        ] {
+            assert said(.Notes(NotesArgs { of: if of.is_empty() { .None } else { .Some(of.clone()) } })) == want
+        }
+        assert command(.Notes(NotesArgs { of: .Some("b-v0.0.1") })) == "CHANGELOG.md has no section for \"b-v0.0.1\"; use a version that it has, such as 0.0.1"
+    }
+}
+
+priv fn enter(name: str) -> str needs { System } { command(.Pre { command: .Enter(EnterArgs { name: name.clone() }) }) }
+
+test "pre-releases start and end" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Empty } {
+        write_demo(demo_files([]))?
+        std.sys.Fs.remove_tree("/repo/.toetag")?
+        assert command(.Pre { command: .Exit }) == "there are no pre-releases to end; toetag pre enter starts them"
+        assert enter("a b") == "\"a b\" can't be the name of a pre-release; use letters, digits and -, such as rc"
+        assert !std.sys.Fs.exists("/repo/.toetag")?
+        // Without a pre-release, the end leaves nothing.
+        assert enter("beta") == "ok" && command(.Pre { command: .Exit }) == "ok"
+        assert std.sys.Fs.list("/repo/.toetag")?.is_empty()
+
+        assert enter("beta") == "ok"
+        std.sys.write_text("/repo/.toetag/a.md", PATCH)?
+        std.sys.write_text("/repo/.toetag/c.md", EMPTY)?
+        assert command(.Version(VersionArgs {})) == "ok"
+        assert std.sys.Fs.read_text("/repo/README.md")?.ends_with("demo@v0.0.2-beta.0\n")
+        assert std.sys.Fs.read_text("/repo/.toetag/pre.json")? == "{\"tag\":\"beta\",\"exit\":false,\"used\":[\"a.md\"]}\n"
+        assert !std.sys.Fs.exists("/repo/.toetag/c.md")?
+        assert enter("alpha") == "demo has 0.0.2-beta.0, and versions with alpha would be lower; choose a name that comes later in the alphabet"
+        assert command(.Pre { command: .Exit }) == "ok" && enter("rc") == "ok"
+        std.sys.write_text("/repo/.toetag/b.md", MINOR)?
+        assert command(.Version(VersionArgs {})) == "ok" && command(.Pre { command: .Exit }) == "ok"
+        assert said(.Version(VersionArgs {})).starts_with("demo 0.1.0-rc.0 -> 0.1.0\n")
+        assert std.sys.Fs.list("/repo/.toetag")?.is_empty()
+        let changelog = std.sys.Fs.read_text("/repo/CHANGELOG.md")?
+        assert changelog.starts_with("# demo\n\n## 0.1.0\n\n### Minor Changes\n\n- Add b.\n\n### Patch Changes\n\n- Fix a.\n\n## 0.1.0-rc.0\n")
+    }
+}
+
+test "ignored packages stand apart in the commands" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Empty } {
+        let files = Files { settings: .Some("{\"ignore\": [\"old\"]}"), pre: .None, ..demo_workspace() }
+        files.packages.push(Source { changelog: .Some("## 0.1.0-dev\n\nOld.\n"), ..member("old", "0.1.0-dev", "") })
+        write_demo(files)?
+        assert command(.Add(AddArgs { bump: .Some(.Patch), message: .Some("x"), packages: [Pick { name: "a" }, Pick { name: "old" }] }))
+            == ".toetag/config.json ignores some of these packages; run toetag add once for them, and once for the others"
+        assert command(.Add(AddArgs { bump: .Some(.Patch), message: .Some("x"), packages: [Pick { name: "old" }] })) == "ok"
+        // Only the name of the ignored package is after `alpha` in the alphabet.
+        assert enter("alpha") == "ok" && command(.Pre { command: .Exit }) == "ok"
+        assert !std.sys.Fs.exists("/repo/$PRE")?
+        assert command(.Version(VersionArgs {})) == "ok"
+        assert !said(.Notes(NotesArgs {})).contains("Old.")
+        assert said(.Notes(NotesArgs { of: .Some("old") })) == "Old."
+    }
+}
+
+test "the end of the pre-releases counts for a version that was written by hand" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Empty } {
+        write_demo(Files { packages: [Source { manifest: "Package { name: \"demo\", version: \"0.1.0-rc.3\" }" }] })?
+        assert enter("rc") == "ok" && command(.Pre { command: .Exit }) == "ok" && command(.Version(VersionArgs {})) == "ok"
+        assert std.sys.Fs.read_text("/repo/package.blood")?.contains("\"0.1.0\"")
+        assert !std.sys.Fs.exists("/repo/$PRE")?
+        // All packages say only that they have no changes.
+        assert said(.Notes(NotesArgs {})) == NO_CHANGES
+    }
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Empty } {
+        let files = demo_workspace()
+        for package in 0..2 { files.packages[package].changelog = .Some("## 0.0.1\n\n$NO_CHANGES\n") }
+        write_demo(files)?
+        assert said(.Notes(NotesArgs { of: .Some("v0.0.1") })) == NO_CHANGES
+    }
+}

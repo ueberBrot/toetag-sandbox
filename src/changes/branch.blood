@@ -1,0 +1,100 @@
+/// What a branch changes, and whether it has a change file for that.
+namespace toetag
+
+/// Fails if the files differ from where the branch left `since`, but there is no new change file.
+/// Counts files that are not committed yet, too. A branch that changes a version is a release.
+///
+/// Starting Git takes almost all the time, so this asks for no more than it needs.
+priv fn check_since(repo: Repo, packages: Vec<Package>, since: str)
+    needs { Git }
+    fails { Error, std.sys.IoError }
+{
+    let root = git_root(repo)?
+    let folder = git_path(repo, "", ".toetag")?
+    let manifests: Vec<str> = []
+    for package in packages { manifests.push(git_path(repo, package.dir, "package.blood")?) }
+    let outside = false
+    // Each file is two fields: `:<old mode> <new mode> <old blob> <new blob> <status>`, and its path.
+    let fields = changed_files(root, since)?.split("\0")
+    for i in 0..fields.len() / 2 {
+        let path = fields[2 * i + 1]
+        if fields[2 * i].ends_with(" A") && is_new_change(path, folder) { return }
+        if !is_in(path, folder) { outside = true }
+        let package = (try manifests.index_of(path)).ok() ?? continue
+        let old = git(root, ["cat-file", "blob", fields[2 * i].split(" ")[2].clone()])?
+        if old.status != .Code(0) { continue }
+        // The old version can be one that `toetag` does not support.
+        let before = try { parse_package(Source { manifest: old.stdout })?.version } catch { Error { .. } => return }
+        // The first version of a package is no release.
+        if before is .Some && packages[package].version is .Some && before != packages[package].version { return }
+    }
+    for path in git_text(root, ["ls-files", "--others", "--exclude-standard", "-z"])?.split("\0") {
+        if is_new_change(path, folder) { return }
+        if !path.is_empty() && !is_in(path, folder) { outside = true }
+    }
+    if !outside { return }
+    fail Error {
+        message: "this branch has changes since $since, but no new file in .toetag/; run toetag add, or toetag add --empty if they need no release"
+    }
+}
+
+priv fn is_in(path: str, folder: str) -> bool { path.starts_with("$folder/") }
+
+/// Whether a new file with this path in the repo is a change file.
+priv fn is_new_change(path: str, folder: str) -> bool {
+    if !is_in(path, folder) { return false }
+    let name = path[folder.len() + 1..].clone()
+    !name.contains("/") && is_change_file(name)
+}
+
+/// The output of `git diff --raw -z` from where the branch left `since` to the files as they are.
+priv fn changed_files(root: str, since: str) -> str needs { Git } fails { Error, std.sys.IoError } {
+    // Without renames, a renamed change file counts as new. With them, so would not a new file that
+    // has the text of a deleted one, and all files of `toetag add --empty` have the same text.
+    // Without the setting, Git can also list files that only have a new date.
+    let diff: Vec<str> = ["-c", "diff.autoRefreshIndex=true", "diff", "--raw", "--no-abbrev", "--no-renames", "-z"]
+    // Git would read `-x` as an option, and `^x` as all commits that are not in `x`.
+    let is_name = !since.starts_with("-") && !since.starts_with("^")
+    if is_name {
+        // One call for all. It fails if there is not exactly one common commit, or if Git is older
+        // than 2.30, and then the calls below find out more.
+        let args = diff.clone()
+        args.append_cloned(["--merge-base", "$since^{commit}", "--"])
+        let out = git(root, args)?
+        if out.status == .Code(0) { return out.stdout.clone() }
+    }
+    let found = if is_name { commit_of(root, since)? } else { Option<str>.None }
+    let .Some(tip) = found else {
+        fail Error { message: "git does not know \"$since\"; fetch it first (in GitHub Actions, set fetch-depth: 0), or use a branch, tag or commit that this clone has" }
+    }
+    let .Some(base) = read_answer(git(root, ["merge-base", tip, "HEAD"])?, "merge-base")? else {
+        fail Error { message: "git finds no common commit with $since; fetch the full history (in GitHub Actions, set fetch-depth: 0)" }
+    }
+    diff.append_cloned([base.trim(), "--"])
+    git_text(root, diff)?
+}
+
+/// For each package, whether it has changes since the branch left the main one.
+priv fn find_changed(repo: Repo, packages: Vec<Package>) -> Vec<bool> needs { Git } fails { Error, std.sys.IoError } {
+    let changed = [false for _ in packages]
+    let root = git_root(repo)?
+    let base = loop (names: Vec<str> = ["origin/HEAD", "origin/main", "origin/master", "main", "master"]) {
+        if names.is_empty() { return changed }
+        if commit_of(root, names[0])?.is_some() { break names[0].clone() }
+        continue(names.slice(1, names.len()))
+    }
+    let folders: Vec<str> = []
+    // Such as `lib/a/`, or nothing for the first folder of the repo.
+    for package in packages { folders.push(git_path(repo, package.dir, "package.blood")?.strip_suffix("package.blood") ?? "") }
+    let settings = git_path(repo, "", ".toetag")?
+    let fields = changed_files(root, base)?.split("\0")
+    let paths = [fields[2 * i + 1].clone() for i in 0..fields.len() / 2]
+    paths.append_move(git_text(root, ["ls-files", "--others", "--exclude-standard", "-z"])?.split("\0"))
+    for path in paths {
+        if path.is_empty() || is_in(path, settings) { continue }
+        // The inner one of two packages is the later one.
+        let inside = [i for i in 0..folders.len() if path.starts_with(folders[i])]
+        if !inside.is_empty() { changed[inside[inside.len() - 1]] = true }
+    }
+    changed
+}

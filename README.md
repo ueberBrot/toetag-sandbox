@@ -80,6 +80,7 @@ The first part has the name of the package and `patch`, `minor` or `major`. The 
 | `toetag tag` | Creates the Git tag. `--dry-run` only shows it |
 | `toetag notes [VERSION]` | Prints the changelog of a version |
 | `toetag pre enter <NAME>`, `toetag pre exit` | Starts and ends pre-releases |
+| `toetag init` | Sets up the [GitHub action](#github-action) |
 | `toetag mcp` | Lets an agent use these commands |
 | `toetag upgrade` | Installs the latest stable release |
 
@@ -96,16 +97,40 @@ codex mcp add toetag -- toetag mcp
 
 ## GitHub action
 
-The action checks that each pull request has a change file. On `main`, it keeps a pull request open with the next release. When you merge that one, it creates the tag and the GitHub release.
+The action checks that each pull request has a change file. On the default branch, it keeps a pull request open with the next release. When you merge that one, it creates the tag and the GitHub release.
 
-Save this as `.github/workflows/release.yml`. Take the commit and the version from the [latest release](https://github.com/ueberBrot/toetag/releases/latest):
+To set it up, run this in the repo:
+
+```sh
+toetag init
+```
+
+It writes `.github/workflows/release.yml`. Then do two steps:
+
+1. Let GitHub Actions create pull requests: open `https://github.com/<owner>/<repo>/settings/actions`, select "Allow GitHub Actions to create and approve pull requests" and save. `toetag init` prints this link, and a command that does the same.
+2. Commit the file and push it. For a pull request, run `toetag add --empty` first and commit that file too.
+
+If `CHANGELOG.md` has a section for the current version, but there is no tag and no GitHub release for it, the first run creates both.
+
+GitHub does not start other workflows by itself for what this action does:
+
+- In the release pull request, select "Approve workflows to run" to start your checks.
+- The new tag and the new release start no workflow. To add files to the release, build them in this workflow and use the input `files`, as the [workflow of `toetag`](.github/workflows/release.yml) does.
+
+Merge the release pull request only when the workflow for the newest commit is done. If a run stops, run it again. It creates only what is missing.
+
+`toetag upgrade` updates only the program on your computer. Dependabot updates the action, if `.github/dependabot.yml` has the package ecosystem `github-actions`.
+
+### The workflow
+
+`toetag init` fills in the commit and the version of your `toetag`. [action.yml](action.yml) describes all inputs and outputs.
 
 ```yaml
 name: Release
 
 on:
   push:
-    branches: [main]
+    branches: ["main"]
   pull_request:
   workflow_dispatch:
 
@@ -119,15 +144,11 @@ concurrency:
 jobs:
   check:
     name: Look for a change file
-    if: github.event_name == 'pull_request' && github.event.pull_request.user.login != 'dependabot[bot]'
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
       - uses: ueberBrot/toetag@<commit> # v<version>
 
   release:
@@ -138,23 +159,8 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
       - uses: ueberBrot/toetag@<commit> # v<version>
 ```
-
-If `CHANGELOG.md` has a section for the current version, the first run creates its release. If this version already has a tag on an older commit but no GitHub release, create the release first: `gh release create <tag> --verify-tag`.
-
-In the settings of the repo, under Actions > General, select "Allow GitHub Actions to create and approve pull requests".
-
-GitHub does not start other workflows by itself for what this action does:
-
-- In the release pull request, select "Approve workflows to run" to start your checks.
-- The new tag and the new release start no workflow. To add files to the release, build them in this workflow and use the input `files`.
-
-Merge the release pull request only after the action added the newest changes of `main`. If a run stops, run it again. It creates only what is missing. [action.yml](action.yml) describes all inputs and outputs.
 
 ## Pre-releases
 
@@ -203,7 +209,7 @@ With `fixed` or `linked`, all other packages have their own versions, and the ta
 
 ## Limits
 
-- The action works only if the package or the workspace is in the root folder of the repo.
+- The action works only on github.com, and only if the package or the workspace is in the root folder of the repo.
 - Each version in `CHANGELOG.md` needs a heading such as `## 0.0.1`.
 - Versions with build metadata, such as `1.0.0+build.5`, are an error.
 - With own versions, a project can install two packages that share a third one only from the same commit. Use one tag for both, such as `github:<owner>/<repo>@cli-v0.3.0`.

@@ -1,4 +1,3 @@
-# A test comment.
 name: Workflow security
 
 on:
@@ -37,4 +36,3 @@ jobs:
           annotations: true
           online-audits: false
           min-severity: medium
-# Another test comment.

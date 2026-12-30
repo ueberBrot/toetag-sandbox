@@ -47,6 +47,7 @@ priv fn answer_in(repo: Repo, command: Command, start: str, by_agent: bool) -> A
         .Notes(args) => notes(repo, args.of)?,
         .Pre { command: .Enter(args) } => .Pre(enter_pre(repo, args.name)?),
         .Pre { command: .Exit } => .Pre(exit_pre(repo)?),
+        .Init(args) => .Init(init(repo, args.dry_run)?),
         .Mcp | .Upgrade => fail Error { message: "this command has no answer; run it in a terminal" },
     }
 }

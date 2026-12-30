@@ -13,6 +13,7 @@ priv enum Answer {
     /// `has_names` says if the text has a heading for each package.
     Notes { state: NotesState, has_names: bool }
     Pre(PreState)
+    Init(InitState)
 }
 
 @derive(std.Json)
@@ -55,6 +56,25 @@ priv struct Note { name: str, version: str, text: str }
 @derive(std.Json)
 priv struct PreState { pre: Option<str> }
 
+/// The workflow of the action. If it exists, everything after `state` is empty.
+@derive(std.Json)
+priv struct InitState {
+    dry_run: bool
+    file: str
+    state: WorkflowKind
+    branch: Option<str> = .None
+    version: Option<str> = .None
+    commit: Option<str> = .None
+    text: Option<str> = .None
+    /// What a person has to do now.
+    steps: Vec<str> = []
+    notes: Vec<str> = []
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "lowercase")
+priv enum WorkflowKind { Created, Exists }
+
 @derive(std.Json)
 priv struct Failure { error: FailureText }
 
@@ -70,6 +90,7 @@ priv fn json_of(answer: Answer) -> str {
         .Tags(state) | .TagNames(state) => std.json.encode(state),
         .Notes { state, .. } => std.json.encode(state),
         .Pre(state) => std.json.encode(state),
+        .Init(state) => std.json.encode(state),
     })
 }
 
@@ -105,6 +126,15 @@ priv fn text_of(answer: Answer, look: Look) -> str {
             if texts.is_empty() { NO_CHANGES } else { std.text.join(texts, "\n\n") }
         },
         .Pre(state) => "${done}toetag version now makes ${if state.pre is .Some(name) { "pre-releases such as 1.2.3-$name.0" } else { "stable releases" }}",
+        .Init(state) => {
+            if state.state == .Exists { return "${done}nothing to do: ${visible(state.file)} already uses the action" }
+            if state.dry_run { return "would create ${look.paint(STRONG, state.file)}:\n\n${(state.text ?? "").trim_end()}" }
+            let lines: Vec<str> = ["${done}created ${look.paint(STRONG, state.file)} for the branch ${state.branch ?? ""}", "", look.paint(STRONG, "Next steps")]
+            for i in 0..state.steps.len() { lines.push("  ${i + 1}. ${state.steps[i].replace("\n", "\n     ")}") }
+            lines.push("")
+            lines.append_cloned(state.notes)
+            std.text.join(lines, "\n")
+        },
     }
 }
 

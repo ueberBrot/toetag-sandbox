@@ -1,14 +1,6 @@
 /// The files in `.toetag/`: one change each, with its bump and its text for the changelog.
 namespace toetag
 
-/// What is wrong, where, and how to fix it.
-@derive(Eq)
-pub struct Error { message: str }
-
-impl Show for Error {
-    fn show(x: Self, mut s: str) { s.push(x.message) }
-}
-
 /// How far a change raises the version.
 @derive(Copy, Eq, Ord, cli.Value, std.Json, std.JsonSchema)
 @std.Json(rename_all: "lowercase")

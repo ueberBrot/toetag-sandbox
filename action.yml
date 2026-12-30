@@ -11,10 +11,10 @@ inputs:
     description: With false, the action creates no release. The output `next` says if one is due, so that other jobs can build its files first.
     default: "true"
   files:
-    description: Files for the GitHub release, one path or pattern in each line, from the root folder of the repo. The release becomes public when all of them are there. This works only if a release has a single tag.
+    description: Files for the GitHub release, one path or pattern in each line, from the root folder of the job or of the repo. The release becomes public when all of them are there. This works only if a release has a single tag.
     default: ""
   version-script:
-    description: Shell commands to run after `toetag version`, for example to change the version in other files.
+    description: Shell commands to run after `toetag version`, for example to change the version in other files. They run in a new checkout. The files of the job are in `$GITHUB_WORKSPACE`.
     default: ""
   program:
     description: The path of a toetag program to use instead of the released one.
@@ -29,9 +29,24 @@ outputs:
 runs:
   using: composite
   steps:
+    # A checkout of its own, so that the one of the job stays as it is, with the files that the job built.
+    # If it fails, action.sh says why that can be.
+    # A run that was canceled can leave one, and in a pull request it could be a link to somewhere else.
+    - shell: bash
+      run: rm -rf "$GITHUB_WORKSPACE/.toetag-checkout"
+    - id: checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      continue-on-error: true
+      with:
+        token: ${{ inputs.token }}
+        path: .toetag-checkout
+        fetch-depth: 0
+        persist-credentials: false
     - id: toetag
       shell: bash
       env:
+        CHECKOUT_RESULT: ${{ steps.checkout.outcome }}
+        PULL_REQUEST_AUTHOR: ${{ github.event.pull_request.user.login }}
         INPUT_TOKEN: ${{ inputs.token }}
         INPUT_RELEASE: ${{ inputs.release }}
         INPUT_FILES: ${{ inputs.files }}

@@ -26,7 +26,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
       # Only the compiler and the sources of packages. Blood 0.0.26 can reuse old compiled code by mistake.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -42,12 +41,11 @@ jobs:
       - run: blood check --all-errors
       - run: blood lint
       - run: blood test
-      - run: shellcheck --severity=warning install.sh action.sh .github/*.sh .github/tests/*.sh
+      - run: shellcheck --severity=warning install.sh action.sh .github/*.sh tests/*.sh
       - run: blood build --release -o "$RUNNER_TEMP/toetag"
-      - run: .github/tests/install.sh "$RUNNER_TEMP/toetag"
-      - run: .github/tests/action.sh "$RUNNER_TEMP/toetag"
-      # Updates of the actions need no release.
-      - if: github.event_name == 'pull_request' && github.event.pull_request.user.login != 'dependabot[bot]'
+      - run: tests/install.sh "$RUNNER_TEMP/toetag"
+      - run: tests/action.sh "$RUNNER_TEMP/toetag"
+      - if: github.event_name == 'pull_request'
         uses: ./
         with:
           program: ${{ runner.temp }}/toetag

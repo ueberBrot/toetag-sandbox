@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Tests install.sh with local files. Usage: .github/tests/install.sh <toetag program>
+# Tests install.sh with local files. Usage: tests/install.sh <toetag program>
 set -euo pipefail
 
 real=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
-root=$(cd "$(dirname "$0")/../.." && pwd)
+root=$(cd "$(dirname "$0")/.." && pwd)
 temp=$(cd "$(mktemp -d)" && pwd -P)
 trap 'chmod -R u+w "$temp"; rm -rf "$temp"' EXIT
 case $(uname -s)-$(uname -m) in

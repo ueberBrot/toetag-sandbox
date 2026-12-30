@@ -1,0 +1,27 @@
+namespace toetag
+
+test "the members of a workspace are the folders that blood takes" {
+    provide { std.sys.MemFs } {
+        for dir in ["a", "lib/b", "lib/b/in", "lib/c/deep/d", "lib/.hidden", "lib/empty"] {
+            std.sys.Fs.make_dir_all("/w/$dir")?
+            if dir != "lib/empty" { std.sys.write_text("/w/$dir/package.blood", "")? }
+        }
+        std.sys.write_text("/w/package.blood", "")?
+        std.sys.Fs.symlink("/w/a", "/w/link")?
+        for (members, want) in [
+            ("\"a\"", "a"), ("\"lib/*\"", "lib/b"), ("\"lib/**\"", "lib/b lib/b/in lib/c/deep/d"), ("\"lib/b/**\"", "lib/b/in"),
+            ("\"*\"", "a"), ("\"**\"", "a lib/b lib/b/in lib/c/deep/d"), ("\"./a/\", \"a\", \"lib/b\"", "a lib/b"), ("\".\", \"a\"", " a"),
+            ("\"./lib/*\"", "lib/b"),
+        ] {
+            assert std.text.join(find_members("/w", "Workspace { members: [$members] }")?, " ") == want
+        }
+        for member in ["x", "lib/empty", "lib/c", "../w/a", "a/../a", "lib//b", "/w/a", "link", "li*", "*/b", "lib/**/d", "package.blood"] {
+            assert members_error(member) == "workspace.blood has the member \"$member\", but there is no such package; create it, or delete the member"
+        }
+        for none in ["lib/empty/*", "lib/c/*"] { assert members_error(none) == "workspace.blood has no members; add members: [\"my_package\"]" }
+    }
+}
+
+priv fn members_error(member: str) -> str needs { std.sys.Fs } {
+    try { std.text.join(find_members("/w", "Workspace { members: [\"$member\"] }")?, " ") } catch { Error { message } => message, std.sys.IoError { path, .. } => path }
+}

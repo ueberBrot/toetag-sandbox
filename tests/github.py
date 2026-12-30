@@ -155,7 +155,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             fail = open(STATE + ".fail").read().strip() if os.path.exists(STATE + ".fail") else None
             if fail and " ".join(fail.split()[:2]) in line:
                 os.remove(STATE + ".fail")
-                code, reply = int(fail.split()[2]), {"message": "Forbidden"}
+                code, reply = int(fail.split()[2]), {"message": "Resource not accessible by integration" if fail.endswith("403") else "Failed"}
             else:
                 code, reply = answer("GET" if self.command == "HEAD" else self.command, url.path, dict(urllib.parse.parse_qsl(url.query)), body, state)
         except Refused as error:

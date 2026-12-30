@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Tests action.sh with the real `gh`, against a small GitHub on this machine.
-# Usage: .github/tests/action.sh <toetag program>
+# Usage: tests/action.sh <toetag program>
 set -euo pipefail
 
 real=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
-root=$(cd "$(dirname "$0")/../.." && pwd)
+root=$(cd "$(dirname "$0")/.." && pwd)
 temp=$(cd "$(mktemp -d)" && pwd -P)
 server=
 trap '[ -z "$server" ] || kill "$server"; rm -rf "$temp"' EXIT
@@ -33,7 +33,7 @@ start() {
 	git init --quiet --bare "$temp/repo"
 	git clone --quiet "$temp/repo" "$temp/work" 2>/dev/null
 	(cd "$temp/work" && "$1" && push 'The first commit')
-	python3 "$root/.github/tests/github.py" "$temp/repo" "$temp/state" >"$temp/port" &
+	python3 "$root/tests/github.py" "$temp/repo" "$temp/state" >"$temp/port" &
 	server=$!
 	until [ -s "$temp/port" ]; do sleep 0.05; done
 	HTTP_PROXY=http://127.0.0.1:$(cat "$temp/port")
@@ -46,6 +46,8 @@ one_package() {
 	printf 'blood pkg add github:me/demo@v0.0.1\n' >README.md
 	echo same >other.txt
 }
+# shellcheck disable=SC2329 # `start` calls it.
+mkdir_only() { mkdir lib && one_package && mv package.blood lib; }
 change() { mkdir -p .toetag && printf -- '---\n"%s": %s\n---\n\n%s\n' "$2" "$3" "$4" >".toetag/$1.md"; }
 work() { (cd "$temp/work" && git pull --quiet && "$@" && push "$*"); }
 # As the button of the pull request.
@@ -60,8 +62,8 @@ set_state() {
 	mv "$temp/state.new" "$temp/state"
 }
 
-# run <event> [NAME=value...]: runs the action in a new clone, as in a workflow. The clone is at the
-# commit `at`, or at the newest one.
+# run <event> [NAME=value...]: runs the action as in a workflow, for the commit `at` or the newest one.
+# Around its own checkout there is one of the job, which must stay as it is.
 at=HEAD
 run() {
 	local event=$1
@@ -69,15 +71,16 @@ run() {
 	rm -rf "$temp/clone" "$temp/runner"
 	mkdir "$temp/runner"
 	git clone --quiet "$temp/repo" "$temp/clone"
-	git -C "$temp/clone" checkout --quiet --detach "$(repo rev-parse "$at")"
+	git clone --quiet "$temp/repo" "$temp/clone/.toetag-checkout"
+	git -C "$temp/clone/.toetag-checkout" checkout --quiet --detach "$(repo rev-parse "$at")"
 	: >"$temp/output"
 	code=0
 	log=$(cd / && env GITHUB_EVENT_NAME="$event" GITHUB_WORKSPACE="$temp/clone" GITHUB_REPOSITORY=me/demo GITHUB_REF_NAME=main \
 		GITHUB_REF_TYPE=branch GITHUB_BASE_REF=main GITHUB_ACTION_PATH="$root" GITHUB_OUTPUT="$temp/output" RUNNER_TEMP="$temp/runner" \
-		INPUT_TOKEN=secret INPUT_RELEASE=true INPUT_FILES='' INPUT_VERSION_SCRIPT='' INPUT_PROGRAM="$real" "$@" "$root/action.sh" 2>&1) || code=$?
+		INPUT_TOKEN=secret INPUT_RELEASE=true INPUT_FILES='' INPUT_VERSION_SCRIPT='' INPUT_PROGRAM="$real" CHECKOUT_RESULT=success "$@" "$root/action.sh" 2>&1) || code=$?
 	out=$(tr '\n' ' ' <"$temp/output")
 	[ -z "$(ls -A "$temp/runner")" ] || check 'nothing is left' "$(ls -A "$temp/runner")" ''
-	[ -z "$(git -C "$temp/clone" status --porcelain)$(git -C "$temp/clone" worktree list | tail -n +2)" ] || check 'the checkout stays the same' changed same
+	[ -z "$(git -C "$temp/clone" status --porcelain)" ] || check 'the checkout stays the same' changed same
 	[[ $log != *secret* ]] || check 'the token is not in the log' "$log" ''
 }
 writes() { grep -cv '^GET' "$temp/state.log" || true; }
@@ -181,6 +184,11 @@ at=$old run push
 has 'GitHub refuses a release for older workflows' "$code $log" 'the run for the newest commit can create it'
 run push
 check 'the newest commit gets it' "$code $out $(state '.releases[-1].tag_name')" '0 next=release tags=v0.1.1-rc.1  v0.1.1-rc.1'
+echo 'POST /repos/me/demo/releases 403' >"$temp/state.fail"
+set_state '.releases |= map(select(.tag_name != "v0.1.1-rc.1"))'
+run push
+has 'names the permission for a release' "$code $log" 'did not create the release v0.1.1-rc.1; the lines above say why. The job needs the permission "contents: write"'
+run push
 echo 'GET /repos/me/demo/releases/tags 403' >"$temp/state.fail"
 run push
 check 'an error of GitHub is no missing release' "$code $(state '.releases | length')" '1 4'
@@ -196,7 +204,18 @@ check 'a merge queue passes' "$code" 0
 work change e demo patch 'Fix e.'
 set_state '.forbid_pulls = true | .pulls = []'
 run push
-has 'names the setting for pull requests' "$code $log" 'allow GitHub Actions to create and approve pull requests'
+has 'names the setting for pull requests' "$code $log" 'at https://github.com/me/demo/settings/actions, select "Allow GitHub Actions to create and approve pull requests"'
+echo 'POST /repos/me/demo/pulls 403' >"$temp/state.fail"
+run push
+has 'names the permission for pull requests' "$code $log" 'does not have the permission "pull-requests: write"'
+work change f demo patch 'Fix f.'
+echo 'POST /repos/me/demo/git/trees 403' >"$temp/state.fail"
+run push
+has 'names the permission for the commit' "$code $log" 'does not have the permission "contents: write"'
+run push INPUT_PROGRAM=nope/toetag
+has 'names a program that is missing' "$code $log" 'there is no program nope/toetag'
+run push CHECKOUT_RESULT=failure
+has 'names the permission for the checkout' "$code $log" 'in a private repo the permission "contents: read"'
 work sh -c 'printf nonsense >.toetag/bad.md'
 run push
 has 'a wrong change file stops it' "$code $log" '.toetag/bad.md does not start with a line ---'
@@ -252,6 +271,11 @@ has 'and says what to do' "$log" 'run toetag add'
 (cd "$temp/work" && change a demo patch x && push x)
 run pull_request INPUT_TOKEN=
 check 'with one, it passes' "$code $(wc -l <"$temp/state.log" | tr -d ' ')" '0 0'
+(cd "$temp/work" && git rm --quiet .toetag/a.md && push x)
+run pull_request INPUT_TOKEN= 'PULL_REQUEST_AUTHOR=dependabot[bot]'
+check 'Dependabot needs none' "$code" 0
+run pull_request INPUT_TOKEN= PULL_REQUEST_AUTHOR=me
+check 'all others do' "$code" 1
 
 echo '# Other files'
 start one_package
@@ -281,6 +305,19 @@ merge
 run push
 check 'the release has it' "$code $(state '.releases[0].body | length > 70000')" '0 true'
 
+echo '# Files of the repo and of the job'
+start one_package
+work change a demo patch x
+run push
+merge
+run push INPUT_FILES=$'nothing.txt'
+has 'names a file that is in none of them' "$code $log" 'there is no file nothing.txt for the release'
+run push INPUT_FILES=$'other.*\nREADME.md\nREADME*'
+check 'finds both' "$code $(state '.releases[0].assets | map(.name) | sort | join(",")')" '0 README.md,other.txt'
+start mkdir_only
+run push
+has 'a repo without a package' "$code $log" 'there is no package.blood or workspace.blood in the root folder of the repo'
+
 echo '# Several packages'
 # shellcheck disable=SC2329 # `start` calls it.
 workspace() {
@@ -308,6 +345,22 @@ run push
 check 'the next run creates only the missing one' "$code $out $(state '.releases | map(.tag_name) | join(",")')" '0 next=release tags=b-v0.2.0  a-v0.1.1,b-v0.2.0'
 has 'an error after the release is only a warning' "$log" '::warning::The action could not look'
 has 'with its own text' "$(state '.releases[1].body')" 'Add b.'
+
+echo '# This repo'
+# shellcheck disable=SC2329 # `start` calls it.
+own_package() {
+	mkdir -p .github src/cli
+	cp "$root/package.blood" "$root/README.md" .
+	cp "$root/.github/set-version.sh" .github/
+	cp "$root/src/cli/args.blood" src/cli/
+}
+start own_package
+work change a toetag minor 'Add a.'
+run push INPUT_VERSION_SCRIPT=.github/set-version.sh
+own=$(state '.pulls[0].title' | sed 's/^Release v//')
+check 'the version script changes the program too' "$code $(repo diff --name-status main toetag/release-main | tr '\t\n' '  ')" \
+	'0 D .toetag/a.md A CHANGELOG.md M package.blood M src/cli/args.blood '
+has 'to the same version' "$(repo show toetag/release-main:src/cli/args.blood)" "version: \"toetag $own\""
 
 echo '# The program'
 version=$(sed -n 's/^    version: "\(.*\)"$/\1/p' "$root/package.blood")
