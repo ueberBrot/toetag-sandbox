@@ -1,6 +1,6 @@
 Package {
     name: "demo"
-    version: "9.0.0"
+    version: "9.0.1"
     toolchain: "0.0.26"
     caps: []
     deps: []
