@@ -1,5 +1,11 @@
 # toetag
 
+## 0.2.2
+
+### Patch Changes
+
+- Try the released action.
+
 ## 0.2.1
 
 ### Patch Changes
