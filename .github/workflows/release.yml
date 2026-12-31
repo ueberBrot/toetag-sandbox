@@ -2,129 +2,48 @@ name: Release
 
 on:
   push:
-    branches: [main]
+    branches: ["main"]
+  pull_request:
   workflow_dispatch:
 
 permissions: {}
 
-# Two runs at the same time could both change the pull request or the release.
+# Without `queue`, GitHub cancels a waiting run when a newer one comes.
 concurrency:
-  group: release
+  group: release-${{ github.ref }}
   queue: max
 
-defaults:
-  run:
-    shell: bash
-
 jobs:
-  # Opens or updates the release pull request, or finds out that a release is due. This repo uses its own action, with a
-  # program that it builds here, so that the first release needs no earlier one.
-  plan:
-    name: See what is next
-    if: github.ref == 'refs/heads/main'
+  check:
+    name: Look for a change file
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-      pull-requests: write
-    outputs:
-      next: ${{ steps.toetag.outputs.next }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install Blood
-        run: |
-          .github/install-blood.sh "$RUNNER_TEMP/blood"
-          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
-      - run: blood build --release -o "$RUNNER_TEMP/toetag"
-      - id: toetag
-        uses: ./
-        with:
-          program: ${{ runner.temp }}/toetag
-          release: false
-          version-script: .github/set-version.sh
-
-  build:
-    name: Build for ${{ matrix.system }}
-    needs: plan
-    if: needs.plan.outputs.next == 'release'
-    strategy:
-      matrix:
-        include:
-          - { system: macos-arm64, runner: macos-15 }
-          - { system: linux-arm64, runner: ubuntu-24.04-arm }
-          - { system: linux-x86_64, runner: ubuntu-24.04 }
-    runs-on: ${{ matrix.runner }}
-    # It has an old glibc, so that the program also runs on older systems.
-    container: ${{ matrix.system != 'macos-arm64' && 'almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047' || '' }}
-    timeout-minutes: 30
     permissions:
       contents: read
-    outputs:
-      macos-arm64: ${{ steps.pack.outputs.macos-arm64 }}
-      linux-arm64: ${{ steps.pack.outputs.linux-arm64 }}
-      linux-x86_64: ${{ steps.pack.outputs.linux-x86_64 }}
+      pull-requests: write
     steps:
-      - if: matrix.system != 'macos-arm64'
-        run: dnf install -y -q --setopt=install_weak_deps=False clang git-core lld tar diffutils
+      # The released action, from a checkout, because this repo allows only some actions.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          repository: ueberBrot/toetag
+          ref: 697b3811f375498b821829b6c4bb6e5fba8c7585
+          path: released
           persist-credentials: false
-      - name: Install Blood
-        run: |
-          .github/install-blood.sh "$RUNNER_TEMP/blood"
-          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
-      - run: blood test
-      - run: blood build --release -o "$PWD/toetag"
-      - run: tests/install.sh toetag
-      - name: Pack it, and note its checksum for the release
-        id: pack
-        env:
-          SYSTEM: ${{ matrix.system }}
-        run: |
-          tar -czf "toetag-$SYSTEM.tar.gz" toetag LICENSE
-          sum=$(shasum -a 256 "toetag-$SYSTEM.tar.gz" 2>/dev/null || sha256sum "toetag-$SYSTEM.tar.gz")
-          echo "$SYSTEM=${sum%% *}" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: toetag-${{ matrix.system }}
-          path: toetag-${{ matrix.system }}.tar.gz
-          if-no-files-found: error
-          overwrite: true
+      - uses: ./released
 
   release:
     name: Release
-    needs: build
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
     permissions:
       contents: write
-      pull-requests: read
-    env:
-      MACOS_ARM64: ${{ needs.build.outputs.macos-arm64 }}
-      LINUX_ARM64: ${{ needs.build.outputs.linux-arm64 }}
-      LINUX_X86_64: ${{ needs.build.outputs.linux-x86_64 }}
+      pull-requests: write
     steps:
+      # The released action, from a checkout, because this repo allows only some actions.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          repository: ueberBrot/toetag
+          ref: 697b3811f375498b821829b6c4bb6e5fba8c7585
+          path: released
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: toetag-*
-          merge-multiple: true
-          path: ${{ runner.temp }}/release
-      - name: Check that these are the programs that were built
-        run: |
-          cp install.sh "$RUNNER_TEMP/release"
-          cd "$RUNNER_TEMP/release"
-          printf '%s  toetag-%s.tar.gz\n' "$MACOS_ARM64" macos-arm64 "$LINUX_ARM64" linux-arm64 "$LINUX_X86_64" linux-x86_64 > SHA256SUMS.txt
-          sha256sum --check --strict SHA256SUMS.txt
-          tar -xzf toetag-linux-x86_64.tar.gz -C "$RUNNER_TEMP" toetag
-      - uses: ./
-        with:
-          program: ${{ runner.temp }}/toetag
-          files: |
-            ${{ runner.temp }}/release/toetag-*.tar.gz
-            ${{ runner.temp }}/release/SHA256SUMS.txt
-            ${{ runner.temp }}/release/install.sh
+      - uses: ./released
